@@ -5,6 +5,9 @@ package com.smartcity.traffic.voice.dto;
  */
 public class VoiceInterpretRequest {
 
+    /** 会话 id：同一场购票对话每轮带回来，服务端才知道"刚才问过什么"；第一次可为空 */
+    private String sessionId;
+
     private String text;
 
     private String fromStation;
@@ -26,6 +29,14 @@ public class VoiceInterpretRequest {
 
     public String getText() {
         return text;
+    }
+
+    public String getSessionId() {
+        return sessionId;
+    }
+
+    public void setSessionId(String sessionId) {
+        this.sessionId = sessionId;
     }
 
     public void setText(String text) {

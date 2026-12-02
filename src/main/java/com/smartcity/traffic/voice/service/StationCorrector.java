@@ -1,11 +1,8 @@
 package com.smartcity.traffic.voice.service;
 
-import com.smartcity.traffic.voice.config.VoiceProperties;
 import com.smartcity.traffic.voice.dto.CorrectionResult;
 import com.smartcity.traffic.voice.dto.DirectionalCandidates;
 import com.smartcity.traffic.voice.dto.StationCandidate;
-import com.smartcity.traffic.voice.llm.StationJudgeClient;
-import com.smartcity.traffic.voice.llm.StationJudgeResult;
 import com.smartcity.traffic.service.TicketService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -32,14 +30,21 @@ public class StationCorrector {
 
     private static final Logger log = LoggerFactory.getLogger(StationCorrector.class);
 
-    /** 从A到B / 自A往B / 由A去B */
-    private static final Pattern FROM_TO = Pattern.compile("(?:从|自|由)\\s*(.+?)\\s*(?:到|去|往)\\s*(.+)");
+    /** 从A / 自A / 由A：片段到标点或"到去往"为止 */
+    private static final Pattern FROM_SLOT = Pattern.compile("(?:从|自|由)\\s*([^，,。；;、到去往]+)");
 
-    /** 去B / 往B / 到B（没有出发词） */
-    private static final Pattern TO_ONLY = Pattern.compile("^(?:去|往|到)\\s*(.+)");
+    /** 到B / 去B / 往B：片段到标点或"从自由"为止 */
+    private static final Pattern TO_SLOT = Pattern.compile("(?:到|去|往)\\s*([^，,。；;、从自由]+)");
 
-    /** A到B（没有"从"字） */
-    private static final Pattern A_TO_B = Pattern.compile("(.+?)\\s*到\\s*(.+)");
+    /** 没有"从"时，把"到/去/往"前面那截当出发地："西安北走，去上海" */
+    private static final Pattern HEAD_BEFORE = Pattern.compile("(.+?)\\s*(?:到|去|往)\\s*(.+)");
+
+    /** 片段两端要剥掉的口头词：老人说"从西安北走"，"走"不是站名的一部分 */
+    private static final String[] TRIM_HEAD = {
+            "请问", "咱们", "我们", "我想", "我要", "我", "俺", "想", "要", "准备", "打算", "现在", "先", "就"};
+
+    private static final String[] TRIM_TAIL = {
+            "走", "出发", "上车", "坐车", "坐", "那边", "这边", "吧", "啊", "呀", "呢", "了", "的", "先", "就"};
 
     /** 低于这个分不进候选列表，直接当"没听出来" */
     private static final double MIN_CANDIDATE = 0.40;
@@ -92,20 +97,28 @@ public class StationCorrector {
      */
     private static final double CITY_SCORE = 0.88;
 
+    /**
+     * 固定代称：老人不说城市名，说"省城""京城"。
+     *
+     * <p>只在整段片段完全等于代称时展开，不做包含匹配——"省城"是陕西人对西安的叫法，
+     * 换成别的省就不对；这里服务的是本项目的西安场景，宁可少认，不能认错。
+     * 展开成城市名后照旧走城市命中 + 车次反查，不直接指定车站。</p>
+     */
+    private static final Map<String, String> CITY_ALIAS = Map.of(
+            "省城", "西安",
+            "京城", "北京",
+            "魔都", "上海",
+            "蓉城", "成都",
+            "山城", "重庆",
+            "羊城", "广州");
+
     private final StationIndex stationIndex;
 
     private final TicketService ticketService;
 
-    private final StationJudgeClient stationJudgeClient;
-
-    private final VoiceProperties properties;
-
-    public StationCorrector(StationIndex stationIndex, TicketService ticketService,
-                            StationJudgeClient stationJudgeClient, VoiceProperties properties) {
+    public StationCorrector(StationIndex stationIndex, TicketService ticketService) {
         this.stationIndex = stationIndex;
         this.ticketService = ticketService;
-        this.stationJudgeClient = stationJudgeClient;
-        this.properties = properties;
     }
 
     /**
@@ -113,23 +126,45 @@ public class StationCorrector {
      * @param date    用于查票的日期，反查只判"通不通车"，不影响站名正确性
      */
     public CorrectionResult correct(String cleaned, LocalDate date) {
-        CorrectionResult result = decide(cleaned, date);
-        // 规则拿不准、而且候选还在一手能数清的范围内，才值得花一次模型调用
-        attachLlmDecision(cleaned, result, date);
-        return result;
+        // 站名只由规则决定。两个站都成立就都摆出来让用户点——
+        // 模型在这个环节没有比规则多出任何信息，它只是在并列项里猜一个，
+        // 猜错就把本来正确的那个屏蔽掉了。
+        return decide(splitDirection(cleaned), date);
     }
 
-    private CorrectionResult decide(String cleaned, LocalDate date) {
+    /**
+     * 带片段的入口：模型已经从原话里摘出"哪一段是出发地、哪一段是目的地"，
+     * 直接拿这两段去匹配，不再猜语序。两个片段都为空时退回自动切分。
+     *
+     * <p>片段仍然只是"原话里的词"，站名照旧由打分和车次反查决定。</p>
+     */
+    public CorrectionResult correct(String cleaned, LocalDate date, String fromSlot, String toSlot) {
+        String from = clean(fromSlot);
+        String to = clean(toSlot);
+        if (from == null && to == null) {
+            return decide(splitDirection(cleaned), date);
+        }
+        if (from != null && from.equals(to)) {
+            from = null;
+        }
+        return decide(new Direction(from, to), date);
+    }
+
+    private CorrectionResult decide(Direction dir, LocalDate date) {
         CorrectionResult result = new CorrectionResult();
         DirectionalCandidates candidates = new DirectionalCandidates();
 
-        Direction dir = splitDirection(cleaned);
         List<StationCandidate> fromC = dir.from == null ? List.of() : score(dir.from);
         List<StationCandidate> toC = dir.to == null ? List.of() : score(dir.to);
 
         candidates.setFrom(fromC);
         candidates.setTo(toC);
         result.setCandidates(candidates);
+
+        // 一侧"分数够高、又和次高分拉开距离"才算定下来；
+        // 另一侧定不定都不影响它——用户补出发地时，到达站不该跟着丢
+        String settledFrom = isAuto(fromC) ? fromC.get(0).getStationName() : null;
+        String settledTo = isAuto(toC) ? toC.get(0).getStationName() : null;
 
         if (fromC.isEmpty()) {
             result.getMissing().add("from");
@@ -138,7 +173,10 @@ public class StationCorrector {
             result.getMissing().add("to");
         }
         if (!result.getMissing().isEmpty()) {
-            // 有一头完全没听出来，不查票，直接让用户补
+            // 有一头完全没听出来，不查票，直接让用户补；
+            // 另一头如果已经听得很准，先记住它，下一轮不用让老人重复说
+            result.setChosenFrom(settledFrom);
+            result.setChosenTo(settledTo);
             result.setNeedConfirm(true);
             return result;
         }
@@ -150,8 +188,6 @@ public class StationCorrector {
         boolean top1HasTrain = probe.hasTrain(f0.getStationName(), t0.getStationName());
 
         if (top1HasTrain) {
-            result.setChosenFrom(f0.getStationName());
-            result.setChosenTo(t0.getStationName());
             // 同城两站都通车，才需要用户亲自点一下。
             // 第二个候选自己也得像（文本分够高）才算歧义：否则一句"郑州"里混进来的
             // "武汉"（只是音节擦边）会把本来清楚的线路拖成"您说的是哪个站"。
@@ -163,6 +199,10 @@ public class StationCorrector {
                     && gap(toC) < AUTO_GAP
                     && toC.get(1).getScore() >= AUTO_SCORE
                     && probe.hasTrain(f0.getStationName(), toC.get(1).getStationName());
+            // chosen 只有一个含义：这一头定下来了。分不开的那头留空，
+            // 调用方据此决定"写进会话"还是"摆候选让用户点"——两个信号不打架
+            result.setChosenFrom(ambiguousFrom ? null : f0.getStationName());
+            result.setChosenTo(ambiguousTo ? null : t0.getStationName());
             result.setNeedConfirm(ambiguousFrom || ambiguousTo);
             return result;
         }
@@ -182,6 +222,8 @@ public class StationCorrector {
             }
             // 文本分太低：通车不代表说的是这个站，退回让用户点一下
             log.debug("唯一通车但文本分过低（{}），退回点选", minScore);
+            result.setChosenFrom(settledFrom);
+            result.setChosenTo(settledTo);
             result.setNeedConfirm(true);
             return result;
         }
@@ -194,171 +236,116 @@ public class StationCorrector {
                 result.setChosenTo(t0.getStationName());
                 result.setNeedConfirm(false);
             } else {
+                result.setChosenFrom(settledFrom);
+                result.setChosenTo(settledTo);
                 result.setNeedConfirm(true);
             }
             return result;
         }
 
         // 多组都通车、首选又没有车：只能让用户点
+        result.setChosenFrom(settledFrom);
+        result.setChosenTo(settledTo);
         result.setNeedConfirm(true);
         return result;
     }
 
-    // ---------------- 模型兜底 ----------------
-
-    /**
-     * 规则拿不准时，让模型在候选里再挑一次。
-     *
-     * <p>只在 needConfirm 时才走到这里：候选清晰的情况一次模型都不调，
-     * 所以正常查票链路不会因为模型变慢。</p>
-     *
-     * <p>模型说了什么不算数，算数的是"它说的那个站名能不能在候选里原样找到"，
-     * 以及"这一组当天是不是真通车"。两条都过才采用，否则继续让用户点。</p>
-     */
-    private void attachLlmDecision(String cleaned, CorrectionResult result, LocalDate date) {
-        if (!result.isNeedConfirm()) {
-            return;
-        }
-        if (!properties.getLlm().isEnabled()) {
-            return;
-        }
-        // 缺方向 = 根本没有候选，空着手问模型它也答不出来
-        if (result.getMissing().contains("from") || result.getMissing().contains("to")) {
-            return;
-        }
-        List<StationCandidate> fromC = result.getCandidates() == null ? null : result.getCandidates().getFrom();
-        List<StationCandidate> toC = result.getCandidates() == null ? null : result.getCandidates().getTo();
-        if (fromC == null || toC == null || fromC.isEmpty() || toC.isEmpty()) {
-            return;
-        }
-        // 候选一眼就能分开的，不值得花一次模型调用
-        if (!worthAsking(fromC) && !worthAsking(toC)) {
-            return;
-        }
-
-        List<String> reachable = probeReachable(fromC, toC, date);
-        StationJudgeResult judged = stationJudgeClient.judge(cleaned, fromC, toC, reachable);
-        if (judged == null) {
-            result.setModelFallback(true);
-            return;
-        }
-        result.setModelUsed(true);
-
-        String from = matchCandidate(fromC, judged.from());
-        String to = matchCandidate(toC, judged.to());
-        if (from == null || to == null || from.equals(to)) {
-            // 模型也没把握，或者说了候选以外的站名：保持 needConfirm，让用户点
-            log.debug("模型结果不可用（from={}, to={}），继续让用户确认", judged.from(), judged.to());
-            return;
-        }
-
-        // 到这里采用模型的答案，不再拿"通不通车"否决它：
-        // 用户说"从上海到广州"，库里本来就没有这条线，站名再对也查不到车；
-        // 那该走的是"没有找到班次"，而不是揪着"您说的是哪个站"反复问。
-        result.setChosenFrom(from);
-        result.setChosenTo(to);
-        result.setNeedConfirm(false);
-        log.info("模型兜底定站：{} -> {}", from, to);
-    }
-
-    /**
-     * 值不值得问模型：候选太多、首选分不高、或者前两名咬得很紧，都算"拿不准"。
-     */
-    private boolean worthAsking(List<StationCandidate> candidates) {
-        if (candidates.size() >= 3) {
-            return true;
-        }
-        Double top = candidates.get(0).getScore();
-        if (top == null || top < AUTO_SCORE) {
-            return true;
-        }
-        if (candidates.size() >= 2) {
-            Double second = candidates.get(1).getScore();
-            if (second == null || top - second < AUTO_GAP * 2) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * 列出候选之间当天真能走的组合，交给模型当参考。
-     *
-     * <p>只探前 3 个候选，最多 9 次轻量反查；模型是加分项，不值得为它把库扫一遍。</p>
-     */
-    private List<String> probeReachable(List<StationCandidate> fromC, List<StationCandidate> toC, LocalDate date) {
-        List<String> reachable = new ArrayList<>();
-        int fl = Math.min(PROBE_LIMIT, fromC.size());
-        int tl = Math.min(PROBE_LIMIT, toC.size());
-        for (int i = 0; i < fl; i++) {
-            for (int j = 0; j < tl; j++) {
-                String from = fromC.get(i).getStationName();
-                String to = toC.get(j).getStationName();
-                if (from == null || to == null || from.equals(to)) {
-                    continue;
-                }
-                if (probeHasTrain(from, to, date)) {
-                    reachable.add(from + "→" + to);
-                }
-            }
-        }
-        return reachable;
-    }
-
-    /**
-     * 模型给的站名必须能在候选里原样找到，否则一律当它没说。
-     */
-    private String matchCandidate(List<StationCandidate> candidates, String name) {
-        if (name == null || name.isBlank()) {
-            return null;
-        }
-        String want = name.trim();
-        for (StationCandidate each : candidates) {
-            if (each.getStationName() != null && each.getStationName().equals(want)) {
-                return each.getStationName();
-            }
-        }
-        return null;
-    }
-
     // ---------------- 方向切分 ----------------
 
+    /**
+     * 抽两个槽，不看语序。
+     *
+     * <p>老人说话四种常见排法都落到同一组 (from, to)：</p>
+     * <ul>
+     *   <li>从西安北去北京西</li>
+     *   <li>去北京，从西安北走（目的地在前）</li>
+     *   <li>从西安北走，去北京</li>
+     *   <li>西安北到北京西（没有"从"字）</li>
+     * </ul>
+     *
+     * <p>槽里取的是原文片段，不是站名——片段后面照旧交给打分和车次反查，
+     * 所以"西安北站""西安北走"这类带尾巴的说法不会漏。</p>
+     */
     private Direction splitDirection(String cleaned) {
         String text = cleaned == null ? "" : cleaned.trim();
         if (text.isEmpty()) {
             return new Direction(null, null);
         }
 
-        Matcher m = FROM_TO.matcher(text);
-        if (m.find()) {
-            return new Direction(trim(m.group(1)), trim(m.group(2)));
+        String from = clean(slot(FROM_SLOT, text));
+        String to = clean(slot(TO_SLOT, text));
+
+        if (to == null && from != null) {
+            // 只说了"从西安北"，还没说到哪儿
+            return new Direction(from, null);
         }
 
-        Matcher t = TO_ONLY.matcher(text);
-        if (t.find()) {
-            return new Direction(null, trim(t.group(1)));
+        if (from == null && to != null) {
+            // 没有"从"字，但"到/去/往"前面可能挂着出发地
+            Matcher head = HEAD_BEFORE.matcher(text);
+            if (head.find()) {
+                from = clean(head.group(1));
+            }
         }
 
-        Matcher a = A_TO_B.matcher(text);
-        if (a.find()) {
-            return new Direction(trim(a.group(1)), trim(a.group(2)));
+        if (from != null && to != null && from.equals(to)) {
+            // 同一截被两个槽抢到，等于只报了一个地名，出发站仍要问
+            return new Direction(null, to);
         }
-
-        // 只说一个地名：当作目的地，出发站必须问
-        return new Direction(null, text);
+        if (from == null && to == null) {
+            // 一个地名都没抽出来：整句当目的地，出发站必须问
+            return new Direction(null, clean(text));
+        }
+        return new Direction(from, to);
     }
 
-    private String trim(String s) {
+    private String slot(Pattern pattern, String text) {
+        Matcher m = pattern.matcher(text);
+        return m.find() ? m.group(1) : null;
+    }
+
+    /**
+     * 摘掉片段两端的标点、语气词和动作词。
+     *
+     * <p>"从西安北走"里的"走"不是站名的一部分，留着会让"西安北"变成一个
+     * 谁也不认识的词；剥空就当用户没说，不能拿一个空串去打分。</p>
+     */
+    private String clean(String s) {
         if (s == null) {
             return null;
         }
         String r = s.trim();
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            String stripped = r.replaceAll("^[\\s，,。.；;、！!？?]+", "")
+                    .replaceAll("[\\s，,。.；;、！!？?]+$", "");
+            if (!stripped.equals(r)) {
+                r = stripped;
+                changed = true;
+            }
+            for (String head : TRIM_HEAD) {
+                if (r.startsWith(head)) {
+                    r = r.substring(head.length());
+                    changed = true;
+                }
+            }
+            for (String tail : TRIM_TAIL) {
+                if (r.endsWith(tail)) {
+                    r = r.substring(0, r.length() - tail.length());
+                    changed = true;
+                }
+            }
+        }
         return r.isEmpty() ? null : r;
     }
 
     // ---------------- 打分 ----------------
 
     private List<StationCandidate> score(String segment) {
+        // 代称先展开成城市名（"省城"→"西安"），后面的打分、反查、决策全不用特殊处理
+        String query = CITY_ALIAS.getOrDefault(segment, segment);
+
         // 分两桶收集：城市名命中的站必须全部露面，不能被后面的名额截断挤掉；
         // 拼音模糊命中的按分数竞争剩下的名额
         List<StationCandidate> fuzzy = new ArrayList<>();
@@ -369,7 +356,7 @@ public class StationCorrector {
             // 片段里出现了完整站名：最硬的证据，直接满分并短路。
             // 少了这条，"西安北"会被 2 字窗口"西安"先顶到上限，和西安东/西安西并列，
             // 用户明明说对了站名却还要被追问一次。
-            if (name != null && !name.isEmpty() && segment.contains(name)) {
+            if (name != null && !name.isEmpty() && query.contains(name)) {
                 fuzzy.add(new StationCandidate(name, e.getCity(), 1.0, name));
                 continue;
             }
@@ -378,18 +365,18 @@ public class StationCorrector {
             // 该城市下面所有站都要展示——用户说"咸阳"，他不知道咸阳有几个站、
             // 更不知道哪个站有车，只给一部分等于替他瞎猜
             boolean cityHit = e.getCity() != null && e.getCity().length() >= 2
-                    && segment.contains(e.getCity());
+                    && query.contains(e.getCity());
 
             double best = 0.0;
             String matched = null;
-            int maxLen = Math.min(5, segment.length());
+            int maxLen = Math.min(5, query.length());
             for (int len = 2; len <= maxLen; len++) {
-                for (int i = 0; i + len <= segment.length(); i++) {
-                    String sub = segment.substring(i, i + len);
+                for (int i = 0; i + len <= query.length(); i++) {
+                    String sub = query.substring(i, i + len);
                     if (!hasChinese(sub)) {
                         continue;
                     }
-                    double v = scoreOne(e, segment, sub);
+                    double v = scoreOne(e, query, sub);
                     if (v > best) {
                         best = v;
                         matched = sub;

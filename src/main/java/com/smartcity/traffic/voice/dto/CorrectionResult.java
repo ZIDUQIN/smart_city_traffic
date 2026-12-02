@@ -19,12 +19,6 @@ public class CorrectionResult {
 
     private List<String> missing = new ArrayList<>();
 
-    /** 这轮是否真的调了大模型 */
-    private boolean modelUsed;
-
-    /** 调了但失败（超时/401/返回不合法），已退回规则结果 */
-    private boolean modelFallback;
-
     public DirectionalCandidates getCandidates() {
         return candidates;
     }
@@ -63,21 +57,5 @@ public class CorrectionResult {
 
     public void setMissing(List<String> missing) {
         this.missing = missing == null ? new ArrayList<>() : missing;
-    }
-
-    public boolean isModelUsed() {
-        return modelUsed;
-    }
-
-    public void setModelUsed(boolean modelUsed) {
-        this.modelUsed = modelUsed;
-    }
-
-    public boolean isModelFallback() {
-        return modelFallback;
-    }
-
-    public void setModelFallback(boolean modelFallback) {
-        this.modelFallback = modelFallback;
     }
 }

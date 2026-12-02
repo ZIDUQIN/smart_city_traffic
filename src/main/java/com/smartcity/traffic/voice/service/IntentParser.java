@@ -6,7 +6,9 @@ import org.springframework.stereotype.Component;
 
 import java.time.DayOfWeek;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -31,7 +33,7 @@ public class IntentParser {
     private static final Pattern DAY_ONLY = Pattern.compile("(\\d{1,2})(号|日)");
 
     private static final Pattern COUNT = Pattern.compile(
-            "(\\d+|[一二两三四五六])\\s*(?:张|个|位|人|口)(?:票)?");
+            "(\\d+|[一二两三四五六]|俩)\\s*(?:张|个|位|人|口)(?:票)?");
 
     /**
      * 时刻：可选时段前缀 + 小时 + 点/时/冒号 + 可选分钟。
@@ -54,6 +56,9 @@ public class IntentParser {
         CN_NUM.put("四", 4);
         CN_NUM.put("五", 5);
         CN_NUM.put("六", 6);
+
+        // "我俩""俩人"是北方口语里的常用说法，不认它就会把 2 个人听成 1 个
+        CN_NUM.put("俩", 2);
 
         WEEK_OFFSET.put("一", 1);
         WEEK_OFFSET.put("二", 2);
@@ -80,7 +85,45 @@ public class IntentParser {
         intent.setPassengerCount(parseCount(rawText));
         intent.setSeatPreference(parseSeat(rawText));
         intent.setDepartTimePreference(parseDepartTimePreference(rawText));
+        intent.setMissingFields(findMissing(rawText));
         return intent;
+    }
+
+    /**
+     * 规则"没听出来"的字段，按固定顺序返回。
+     *
+     * <p>注意这里的语义是"用户没说"，不是"解析失败"：默认值仍然照常填上，
+     * 默认值只影响展示顺序和播报，不代表用户的真实选择。
+     * 站名不在其中——缺站名是硬缺口，走 missing 让用户补。</p>
+     */
+    List<String> findMissing(String rawText) {
+        String text = rawText == null ? "" : rawText;
+        List<String> missing = new ArrayList<>();
+        if (!mentionsDate(text)) {
+            missing.add("date");
+        }
+        if (!COUNT.matcher(text).find()) {
+            missing.add("count");
+        }
+        if (!mentionsSeat(text)) {
+            missing.add("seat");
+        }
+        if (parseDepartTimePreference(text) == null) {
+            missing.add("departTime");
+        }
+        return missing;
+    }
+
+    private boolean mentionsDate(String text) {
+        return DAY_WORD.matcher(text).find()
+                || WEEK_WORD.matcher(text).find()
+                || MONTH_DAY.matcher(text).find()
+                || DAY_ONLY.matcher(text).find();
+    }
+
+    /** "便宜 / 随便"也算表过态：用户把选择权交出来了，不需要再问模型 */
+    private boolean mentionsSeat(String text) {
+        return containsAny(text, "二等", "一等", "商务", "头等", "最便宜", "便宜", "随便");
     }
 
     /** 日期：不说就是当天，不自动跳到明天 */
@@ -202,7 +245,11 @@ public class IntentParser {
         }
         String text = rawText.trim();
 
-        if (containsAny(text, "尽快", "马上", "立刻", "现在就", "越快越好", "越早越好", "赶时间")) {
+        // "着急"的说法统一成 ASAP：要的是"现在能走的那趟"，不是"当天第一趟"。
+        // "最近的一趟""下一趟"也要算进来——模型容易把它听成 EARLIEST，这里先按规则定死
+        if (containsAny(text, "尽快", "马上", "立刻", "现在就", "越快越好", "越早越好", "赶时间",
+                "快点", "快点儿", "快一点", "赶紧", "着急",
+                "最近的一趟", "最近一班", "最快的一趟", "下一趟", "下一班")) {
             return "ASAP";
         }
         if (containsAny(text, "最早", "第一趟", "头一趟")) {

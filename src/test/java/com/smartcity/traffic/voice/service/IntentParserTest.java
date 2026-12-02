@@ -73,6 +73,16 @@ class IntentParserTest {
     }
 
     @Test
+    @DisplayName("时间：着急的说法一律 ASAP，别被'最早'抢走")
+    void parseAsap() {
+        assertThat(parser.parseDepartTimePreference("快点儿，最近的一趟")).isEqualTo("ASAP");
+        assertThat(parser.parseDepartTimePreference("赶紧走，下一班")).isEqualTo("ASAP");
+        assertThat(parser.parseDepartTimePreference("越快越好")).isEqualTo("ASAP");
+        // 明确说"最早"才是当天第一趟
+        assertThat(parser.parseDepartTimePreference("最早的一趟")).isEqualTo("EARLIEST");
+    }
+
+    @Test
     @DisplayName("整句：站名不进意图，只产出日期/人数/席别")
     void parseWholeSentence() {
         VoiceIntent intent = parser.parse("我明儿个从西岸去北金西两张一等座", TODAY);

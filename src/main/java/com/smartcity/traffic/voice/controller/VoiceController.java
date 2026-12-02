@@ -14,14 +14,20 @@ import com.smartcity.traffic.voice.dto.StationCandidate;
 import com.smartcity.traffic.voice.dto.VoiceIntent;
 import com.smartcity.traffic.voice.dto.VoiceInterpretRequest;
 import com.smartcity.traffic.voice.dto.VoiceInterpretResponse;
+import com.smartcity.traffic.voice.dto.VoiceSession;
+import com.smartcity.traffic.voice.llm.DialogTurn;
+import com.smartcity.traffic.voice.llm.VoiceDialogClient;
+import com.smartcity.traffic.voice.service.AskPlanner;
 import com.smartcity.traffic.voice.service.AsrService;
 import com.smartcity.traffic.voice.service.AsrServiceRouter;
+import com.smartcity.traffic.voice.service.IntentMerger;
 import com.smartcity.traffic.voice.service.IntentParser;
 import com.smartcity.traffic.voice.service.StationCorrector;
 import com.smartcity.traffic.voice.service.StationIndex;
 import com.smartcity.traffic.voice.service.TextNormalizer;
 import com.smartcity.traffic.voice.service.TrainRecommender;
 import com.smartcity.traffic.voice.service.VoiceRateLimiter;
+import com.smartcity.traffic.voice.service.VoiceSessionStore;
 import com.smartcity.traffic.voice.service.VoiceSpeechBuilder;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
@@ -67,6 +73,14 @@ public class VoiceController {
 
     private final IntentParser intentParser;
 
+    private final IntentMerger intentMerger;
+
+    private final VoiceDialogClient dialogClient;
+
+    private final VoiceSessionStore sessionStore;
+
+    private final AskPlanner askPlanner;
+
     private final StationCorrector stationCorrector;
 
     private final StationIndex stationIndex;
@@ -87,6 +101,10 @@ public class VoiceController {
 
     public VoiceController(AsrServiceRouter asrServiceRouter,
                            IntentParser intentParser,
+                           IntentMerger intentMerger,
+                           VoiceDialogClient dialogClient,
+                           VoiceSessionStore sessionStore,
+                           AskPlanner askPlanner,
                            StationCorrector stationCorrector,
                            StationIndex stationIndex,
                            VoiceSpeechBuilder speechBuilder,
@@ -98,6 +116,10 @@ public class VoiceController {
                            TrainRecommender trainRecommender) {
         this.asrServiceRouter = asrServiceRouter;
         this.intentParser = intentParser;
+        this.intentMerger = intentMerger;
+        this.dialogClient = dialogClient;
+        this.sessionStore = sessionStore;
+        this.askPlanner = askPlanner;
         this.stationCorrector = stationCorrector;
         this.stationIndex = stationIndex;
         this.speechBuilder = speechBuilder;
@@ -206,7 +228,7 @@ public class VoiceController {
             return Result.error(429, "说得太快了，歇一下再说");
         }
         try {
-            return doInterpret(request);
+            return doInterpret(userId, request);
         } catch (RuntimeException e) {
             // 解析异常不算一次正常使用，退还额度
             rateLimiter.release(ticket);
@@ -214,7 +236,7 @@ public class VoiceController {
         }
     }
 
-    private Result<VoiceInterpretResponse> doInterpret(VoiceInterpretRequest request) {
+    private Result<VoiceInterpretResponse> doInterpret(Long userId, VoiceInterpretRequest request) {
 
         String text = request.getText();
         if (text == null || text.isBlank()) {
@@ -222,43 +244,54 @@ public class VoiceController {
         }
 
         LocalDate today = parseToday(request.getTodayHint());
-        VoiceIntent intent = intentParser.parse(text, today);
 
-        // 前端点"看看明天的"时会直接指定日期：以它为准，
-        // 免得服务端再从"明天""后天"这些词里猜一遍
-        String dateOverride = request.getTravelDate();
-        if (dateOverride != null && !dateOverride.isBlank()) {
-            try {
-                LocalDate parsed = LocalDate.parse(dateOverride.trim());
-                intent.setTravelDate(parsed.toString());
-            } catch (DateTimeParseException ignored) {
-                // 传了脏日期就当没传，继续用原话解析出来的那一天
-            }
-        }
+        // 会话：同一场购票对话的上下文；过期了就按新会话重开，前端不用换号
+        VoiceSession session = sessionStore.of(userId, request.getSessionId(), today);
+        session.setTurns(session.getTurns() + 1);
+
+        // 规则先跑：模型超时、没配 key、被关掉，都还有它兜底
+        VoiceIntent rule = intentParser.parse(text, today);
+
+        // 每轮让模型读一次：这句话新增了什么、下一句该怎么问
+        DialogTurn turn = dialogClient.read(text, today, session);
+
+        // 三方合并：用户点选 > 规则听清的原话 > 模型；模型给的每个值都要过校验
+        String cleaned = TextNormalizer.strip(text);
+        int windowDays = Math.max(1, properties.getWindowDays());
+        IntentMerger.Merged merged = intentMerger.merge(
+                session, request, turn, rule, today, windowDays, cleaned);
+        VoiceIntent intent = merged.intent();
 
         LocalDate date = LocalDate.parse(intent.getTravelDate());
 
         VoiceInterpretResponse response = new VoiceInterpretResponse();
+        response.setSessionId(session.getSessionId());
         response.setIntent(intent);
 
         // 1. 日期窗口：超出可售范围直接拦下，不查票。
         //    窗口读配置（默认与系统班次实例窗口一致），不写死：库里只有几天实例就放几天
-        int windowDays = Math.max(1, properties.getWindowDays());
         if (date.isBefore(today) || date.isAfter(today.plusDays(windowDays - 1))) {
             response.setStationCandidates(new DirectionalCandidates());
             response.setNeedStationConfirm(true);
             response.setEmptyReason("DATE_OUT_OF_WINDOW");
             response.setCorrectedText(speechBuilder.corrected(null, null, date, intent));
             response.setSpeech(speechBuilder.outOfWindow(date, windowDays));
+            sessionStore.save(userId, session);
             return Result.success(response);
         }
 
-        // 2. 站名纠错（含车次反查）
-        String cleaned = TextNormalizer.strip(text);
-        CorrectionResult correction = stationCorrector.correct(cleaned, date);
+        // 2. 站名纠错（含车次反查）：模型只给这轮新增的原话片段，
+        //    另一侧沿用会话里已经定的站，整条线路才拼得起来
+        String fromSlot = merged.fromSlot() != null ? merged.fromSlot() : intent.getFromStation();
+        String toSlot = merged.toSlot() != null ? merged.toSlot() : intent.getToStation();
+        CorrectionResult correction = stationCorrector.correct(cleaned, date, fromSlot, toSlot);
 
-        String from = firstNonBlank(request.getFromStation(), correction.getChosenFrom());
-        String to = firstNonBlank(request.getToStation(), correction.getChosenTo());
+        // 并列（两个站都像、都通车）时 corrector 不会给 chosen，这里拿不到就保持原值：
+        // 不能把系统猜的那个当成用户已经确认过的
+        String from = firstNonBlank(request.getFromStation(),
+                correction.getChosenFrom(), intent.getFromStation());
+        String to = firstNonBlank(request.getToStation(),
+                correction.getChosenTo(), intent.getToStation());
         intent.setFromStation(from);
         intent.setToStation(to);
 
@@ -289,9 +322,10 @@ public class VoiceController {
         response.setStationCandidates(candidates);
         response.setCorrectedText(speechBuilder.corrected(from, to, date, intent));
         response.setMissingStations(correction.getMissing());
-        // 站名到底靠规则定的还是模型兜底定的：前端不关心，排障时全靠这两个字段
-        response.setModelUsed(correction.isModelUsed());
-        response.setModelFallback(correction.isModelFallback());
+        // 这轮模型读没读通：前端不关心，排障时全靠这两个字段
+        // （fallback 只说明"本该调但没拿到结果"，不改变用户听到的话）
+        response.setModelUsed(turn != null);
+        response.setModelFallback(turn == null && properties.getLlm().isEnabled());
         // 3. 是否需要用户确认站名：用户已经点选过就不再重复问
         boolean userPicked = !isBlank(request.getFromStation()) || !isBlank(request.getToStation());
         boolean needConfirm;
@@ -309,10 +343,24 @@ public class VoiceController {
             response.setTrains(new ArrayList<>());
             response.setEmptyReason("STATION_UNCONFIRMED");
             // 用"缺失且用户还没点选"决定问法：用户已点过的方向不再追问；
-            // 两头都听出来了只是分不开时，让用户点候选
-            response.setSpeech(speechBuilder.stationMissing(
-                    correction.getMissing().contains("from") && isBlank(request.getFromStation()),
-                    correction.getMissing().contains("to") && isBlank(request.getToStation())));
+            // 两头都听出来了只是分不开时，让用户点候选。
+            // 只缺一头时，把已经确定的那一头复述出来，老人不用自己回忆
+            boolean missingFrom = correction.getMissing().contains("from")
+                    && isBlank(request.getFromStation());
+            boolean missingTo = correction.getMissing().contains("to")
+                    && isBlank(request.getToStation());
+            if (missingFrom && !missingTo) {
+                response.setAskField("from");
+                response.setSpeech(speechBuilder.askDeparture(to));
+            } else if (missingTo && !missingFrom) {
+                response.setAskField("to");
+                response.setSpeech(speechBuilder.askArrival(from));
+            } else {
+                response.setAskField(missingFrom ? "from" : missingTo ? "to" : "station");
+                response.setSpeech(speechBuilder.stationMissing(missingFrom, missingTo));
+            }
+            session.setLastAsked(response.getAskField());
+            sessionStore.save(userId, session);
             return Result.success(response);
         }
 
@@ -328,6 +376,7 @@ public class VoiceController {
         if (trains.isEmpty()) {
             response.setEmptyReason("NO_ROUTE");
             response.setSpeech(speechBuilder.noRoute(from, to, date));
+            sessionStore.save(userId, session);
             return Result.success(response);
         }
 
@@ -345,6 +394,7 @@ public class VoiceController {
             response.setSoldOutTrainCount(soldOutCount);
             response.setCanAskTomorrow(true);
             response.setSpeech(speechBuilder.soldOut(from, to, date, soldOutCount));
+            sessionStore.save(userId, session);
             return Result.success(response);
         }
 
@@ -359,7 +409,23 @@ public class VoiceController {
         if (rec != null && rec.isMatched()) {
             response.setRecommendedTrain(rec.getTrain());
         }
-        response.setSpeech(speechBuilder.recommend(rec, intent.getSeatPreference(), from, to));
+        response.setSpeech(speechBuilder.recommend(rec, intent.getSeatPreference(), from, to,
+                intent.isDepartTimeGuessed()));
+
+        // 6. 车次已经摆出来了，顺口问还缺的那一项：先时段、再席别，人数不问。
+        //    "问什么"由代码定（顺序固定、一次一个），"怎么问"优先用模型组织的那句，
+        //    它和要问的项对不上时退回模板——老人听到的永远是短句，不是表单
+        String ask = askPlanner.next(session);
+        if (ask != null) {
+            String askText = turn != null && ask.equals(turn.askField()) && turn.askText() != null
+                    && !turn.askText().isBlank() ? turn.askText().trim() : speechBuilder.ask(ask);
+            if (!askText.isEmpty()) {
+                response.setSpeech(response.getSpeech() + " " + askText);
+                response.setAskField(ask);
+                session.setLastAsked(ask);
+            }
+        }
+        sessionStore.save(userId, session);
         return Result.success(response);
     }
 
@@ -561,12 +627,16 @@ public class VoiceController {
         return null;
     }
 
-    private String firstNonBlank(String a, String b) {
+    /** 三方取第一个非空：通常前端点选 > 纠错结果 > 会话里已经定的值 */
+    private String firstNonBlank(String a, String b, String c) {
         if (a != null && !a.isBlank()) {
             return a.trim();
         }
         if (b != null && !b.isBlank()) {
             return b;
+        }
+        if (c != null && !c.isBlank()) {
+            return c;
         }
         return null;
     }

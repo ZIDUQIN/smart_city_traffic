@@ -37,7 +37,7 @@ class StationCorrectorTest {
 
     @BeforeEach
     void setUp() {
-        List<StationVO> stations = loadStations();
+        List<StationVO> stations = VoiceTestSupport.stations();
         // 通车表：只认这几条。西安（非西安北）到北京西故意设为不通车，
         // 用来验证"文本像"不够、"业务成立"才是硬证据的判定顺序。
         routes.add("西安北→北京西");
@@ -47,7 +47,7 @@ class StationCorrectorTest {
         // 上海方向只有上海虹桥通车，上海松江不通车：给 09 号那个整词同音用例留出判定依据
         routes.add("西安北→上海虹桥");
 
-        StubTicketService ticket = new StubTicketService(stations, routes);
+        VoiceTestSupport.StubTicketService ticket = new VoiceTestSupport.StubTicketService(stations, routes);
         StationIndex index = new StationIndex(ticket);
         corrector = new StationCorrector(index, ticket);
     }
@@ -134,65 +134,59 @@ class StationCorrectorTest {
         assertThat(r.isNeedConfirm()).isFalse();
     }
 
+    @Test
+    @DisplayName("倒装语序：去上海，从西安北走 → 两头都能定下来")
+    void invertedOrder() {
+        CorrectionResult r = corrector.correct("去上海，从西安北走", DATE);
+
+        assertThat(r.getChosenFrom()).isEqualTo("西安北");
+        assertThat(r.getChosenTo()).isEqualTo("上海虹桥");
+        assertThat(r.getMissing()).isEmpty();
+        assertThat(r.isNeedConfirm()).isFalse();
+    }
+
+    @Test
+    @DisplayName("片段带动作词：从西安北走，去北京西 → 走 不能进站名")
+    void particleTrimmed() {
+        CorrectionResult r = corrector.correct("从西安北走，去北京西", DATE);
+
+        assertThat(r.getChosenFrom()).isEqualTo("西安北");
+        assertThat(r.getChosenTo()).isEqualTo("北京西");
+    }
+
+    @Test
+    @DisplayName("没有从字：西安北走，去上海 也要能切出出发地")
+    void headBeforeQu() {
+        CorrectionResult r = corrector.correct("西安北走，去上海", DATE);
+
+        assertThat(r.getChosenFrom()).isEqualTo("西安北");
+        assertThat(r.getChosenTo()).isEqualTo("上海虹桥");
+    }
+
+    @Test
+    @DisplayName("只说从哪儿走：缺的是到达站，不能把整句当目的地")
+    void fromOnly() {
+        CorrectionResult r = corrector.correct("从西安北", DATE);
+
+        assertThat(r.getMissing()).contains("to").doesNotContain("from");
+        assertThat(r.isNeedConfirm()).isTrue();
+    }
+
+    @Test
+    @DisplayName("方言代称：省城 → 西安，再由通车反查定到西安北")
+    void cityAlias() {
+        CorrectionResult r = corrector.correct("从省城走，去北京西", DATE);
+
+        // 代称只展开到城市，具体哪个站仍由"哪条线真通车"决定
+        assertThat(names(r.getCandidates().getFrom())).contains("西安北");
+        assertThat(r.getChosenFrom()).isEqualTo("西安北");
+        assertThat(r.getChosenTo()).isEqualTo("北京西");
+    }
+
     private List<String> names(List<com.smartcity.traffic.voice.dto.StationCandidate> candidates) {
         return candidates.stream()
                 .map(com.smartcity.traffic.voice.dto.StationCandidate::getStationName)
                 .collect(Collectors.toList());
     }
 
-    private List<StationVO> loadStations() {
-        List<StationVO> list = new ArrayList<>();
-        try (BufferedReader br = new BufferedReader(new InputStreamReader(
-                StationCorrectorTest.class.getClassLoader().getResourceAsStream("stations.tsv"),
-                StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = br.readLine()) != null) {
-                String[] parts = line.split("\t");
-                if (parts.length >= 2 && !parts[0].isBlank()) {
-                    list.add(new StationVO(null, parts[0].trim(), parts[1].trim()));
-                }
-            }
-        } catch (Exception e) {
-            throw new IllegalStateException("读取站名测试数据失败", e);
-        }
-        assertThat(list).hasSize(61);
-        return list;
-    }
-
-    /** 只实现查票和车站列表；余票查询用不到 */
-    private static class StubTicketService implements TicketService {
-
-        private final List<StationVO> stations;
-
-        private final Set<String> routes;
-
-        StubTicketService(List<StationVO> stations, Set<String> routes) {
-            this.stations = stations;
-            this.routes = routes;
-        }
-
-        @Override
-        public RemainResponse queryRemain(String trainNo, LocalDate travelDate,
-                                          Integer fromSeq, Integer toSeq, String seatNo) {
-            return null;
-        }
-
-        @Override
-        public List<TrainSearchVO> search(String fromStation, String toStation, LocalDate travelDate) {
-            if (routes.contains(fromStation + "→" + toStation)) {
-                return List.of(new TrainSearchVO());
-            }
-            return List.of();
-        }
-
-        @Override
-        public List<StationVO> stations() {
-            return stations;
-        }
-
-        @Override
-        public boolean routeExists(String fromStation, String toStation) {
-            return routes.contains(fromStation + "→" + toStation);
-        }
-    }
 }

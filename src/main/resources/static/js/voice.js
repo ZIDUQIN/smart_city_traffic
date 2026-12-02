@@ -638,6 +638,8 @@
                 method: 'POST',
                 body: {
                     text: text,
+                    // 同一场对话必须带同一个会话号：后端靠它记住"刚才说到哪儿了"
+                    sessionId: vstate.sessionId,
                     fromStation: vstate.pickedFrom || null,
                     toStation: vstate.pickedTo || null,
                     lastUsedFrom: localStorage.getItem('lastFrom') || null,
@@ -1309,6 +1311,8 @@
             vstate.pickedTo = null;
             vstate.intent = null;
             vstate.trains = [];
+            // 重说不等于接着说：换一个新会话号，别让上一句的站名跟过来
+            vstate.sessionId = newSessionId();
             resetPanel();
             setPhase('IDLE');
             setHint('按住下面的圆钮，重新说一遍');

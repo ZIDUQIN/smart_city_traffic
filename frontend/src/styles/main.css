@@ -1,0 +1,280 @@
+/* ============ 设计令牌 ============ */
+:root {
+  --brand: #1657d6;
+  --brand-dark: #0c3d9d;
+  --brand-soft: #eaf0ff;
+  --accent: #ff7a18;
+  --ink: #101a2e;
+  --ink-2: #35435c;
+  --muted: #6b7a94;
+  --bg: #f3f6fc;
+  --line: #e5ebf5;
+  --radius: 14px;
+  --shadow-sm: 0 2px 8px rgba(16, 33, 68, 0.06);
+  --shadow-md: 0 12px 32px rgba(16, 33, 68, 0.1);
+
+  --el-color-primary: #1657d6;
+  --el-color-primary-light-3: #4a7ee4;
+  --el-color-primary-light-5: #7ba2ec;
+  --el-color-primary-light-7: #b0c6f3;
+  --el-color-primary-light-9: #eaf0ff;
+  --el-border-radius-base: 10px;
+}
+
+* { box-sizing: border-box; }
+
+html, body, #app { height: 100%; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+a { color: inherit; text-decoration: none; }
+
+/* ============ 布局 ============ */
+.app-shell { min-height: 100%; display: flex; flex-direction: column; }
+
+.app-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: saturate(1.4) blur(12px);
+  border-bottom: 1px solid var(--line);
+}
+
+.app-header__inner {
+  max-width: 1180px;
+  margin: 0 auto;
+  height: 64px;
+  padding: 0 20px;
+  display: flex;
+  align-items: center;
+  gap: 26px;
+}
+
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: 0.5px; }
+
+.brand__mark {
+  width: 34px; height: 34px; border-radius: 10px;
+  background: linear-gradient(135deg, var(--brand), #2f86ff);
+  color: #fff; display: grid; place-items: center;
+  font-size: 17px; box-shadow: 0 6px 16px rgba(22, 87, 214, 0.34);
+}
+
+.brand__name { font-size: 17px; }
+.brand__sub { font-size: 11px; color: var(--muted); font-weight: 500; letter-spacing: 1px; }
+
+.nav { display: flex; align-items: center; gap: 4px; margin-left: 12px; flex: 1; }
+
+.nav__item {
+  padding: 8px 14px;
+  border-radius: 999px;
+  font-size: 14px;
+  color: var(--ink-2);
+  transition: background 0.18s, color 0.18s;
+  white-space: nowrap;
+}
+.nav__item:hover { background: var(--brand-soft); color: var(--brand); }
+.nav__item.is-active { background: var(--brand); color: #fff; font-weight: 600; }
+
+.nav__admin {
+  font-size: 12px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #fff2e6;
+  color: #c2560c;
+  margin-left: 6px;
+}
+
+.app-main { flex: 1; width: 100%; max-width: 1180px; margin: 0 auto; padding: 26px 20px 56px; }
+
+.app-footer {
+  border-top: 1px solid var(--line);
+  padding: 18px 20px 28px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+  background: #fff;
+}
+
+/* ============ 通用卡片/标题 ============ */
+.panel {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+
+.panel--pad { padding: 22px; }
+
+.section-head { display: flex; align-items: baseline; gap: 10px; margin: 4px 0 16px; }
+.section-head h2 { margin: 0; font-size: 20px; letter-spacing: 0.4px; }
+.section-head .hint { color: var(--muted); font-size: 13px; }
+
+.muted { color: var(--muted); }
+.mono { font-family: "JetBrains Mono", Consolas, monospace; }
+
+/* ============ 查询面板 ============ */
+.search-bar {
+  display: grid;
+  grid-template-columns: 1fr 44px 1fr 170px 130px;
+  gap: 12px;
+  align-items: end;
+}
+
+.search-bar__swap {
+  height: 40px; border-radius: 10px; border: 1px solid var(--line);
+  background: #fff; color: var(--brand); cursor: pointer;
+  display: grid; place-items: center; transition: all 0.18s;
+}
+.search-bar__swap:hover { border-color: var(--brand); background: var(--brand-soft); }
+
+/* ============ 车次卡片 ============ */
+.train-list { display: flex; flex-direction: column; gap: 12px; }
+
+.train-card {
+  display: grid;
+  grid-template-columns: 190px 1fr;
+  gap: 18px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 18px 20px;
+  transition: border-color 0.18s, box-shadow 0.18s, transform 0.18s;
+}
+.train-card:hover { border-color: #b9cdf6; box-shadow: var(--shadow-md); transform: translateY(-1px); }
+
+.train-card__main { border-right: 1px dashed var(--line); padding-right: 18px; }
+
+.train-card__no {
+  font-size: 19px; font-weight: 700; letter-spacing: 0.6px; color: var(--ink);
+}
+
+.train-card__times {
+  display: flex; align-items: center; gap: 8px; margin-top: 10px;
+  font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.train-card__arrow { color: #b9c4d8; font-size: 13px; }
+.train-card__duration { margin-top: 6px; font-size: 12px; color: var(--muted); }
+.train-card__stations { margin-top: 8px; font-size: 12px; color: var(--ink-2); }
+
+.seat-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-content: flex-start;
+}
+
+.seat-chip {
+  flex: 1 1 0;
+  min-width: 150px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+  background: #fbfcff;
+  cursor: pointer;
+  transition: all 0.16s;
+  text-align: left;
+}
+.seat-chip:hover:not(.is-disabled) { border-color: var(--brand); background: var(--brand-soft); }
+.seat-chip.is-disabled { cursor: not-allowed; opacity: 0.55; background: #f6f8fb; }
+
+.seat-chip__name { font-size: 13px; font-weight: 600; color: var(--ink); }
+.seat-chip__price { font-size: 16px; font-weight: 700; color: var(--accent); margin-top: 2px; }
+.seat-chip__price small { font-size: 11px; font-weight: 500; }
+.seat-chip__remain { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.seat-chip__remain.is-low { color: #d97706; }
+.seat-chip__remain.is-none { color: #c0c8d8; }
+
+/* ============ 状态标签 ============ */
+.status-tag {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 10px; border-radius: 999px;
+  font-size: 12px; font-weight: 600;
+}
+.status-tag::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.status-tag--info { background: #eff3fa; color: #5b6a83; }
+.status-tag--warn { background: #fff4e5; color: #b45309; }
+.status-tag--ok { background: #e8f8ef; color: #12784a; }
+.status-tag--bad { background: #fdecec; color: #b42318; }
+
+/* ============ 登录页 ============ */
+/* 占满一屏：父级是 flex 容器，这里给足 100vh，避免内容只顶在上半屏 */
+.login-wrap {
+  display: grid;
+  grid-template-columns: 1.05fr 0.95fr;
+  min-height: 100vh;
+  height: 100%;
+}
+.login-aside {
+  background: radial-gradient(120% 90% at 10% 0%, #2a6df0 0%, #12409e 55%, #0a2a6b 100%);
+  color: #fff; padding: 64px 52px; display: flex; flex-direction: column; justify-content: space-between;
+  position: relative; overflow: hidden;
+}
+.login-aside::after {
+  content: ""; position: absolute; inset: auto -60px -80px auto; width: 420px; height: 420px;
+  border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.18);
+}
+.login-aside::before {
+  content: ""; position: absolute; inset: -120px auto auto -120px; width: 360px; height: 360px;
+  border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.14);
+}
+.login-aside__title { font-size: 34px; line-height: 1.35; font-weight: 700; letter-spacing: 1px; }
+.login-aside__desc { margin-top: 14px; color: rgba(255, 255, 255, 0.76); font-size: 14px; line-height: 1.9; max-width: 380px; }
+.login-aside__facts { display: flex; gap: 26px; margin-top: 34px; }
+.login-fact strong { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+.login-fact span { font-size: 12px; color: rgba(255, 255, 255, 0.66); }
+
+.login-form {
+  display: grid;
+  place-items: center;
+  padding: 40px;
+  background: #f4f7fd;
+  background-image: radial-gradient(60% 50% at 50% 12%, #eaf1ff 0%, #f4f7fd 60%);
+}
+.login-card { width: min(408px, 100%); }
+
+.ticket-stub {
+  margin-top: 40px; border-top: 1px dashed rgba(255, 255, 255, 0.28); padding-top: 18px;
+  font-size: 12px; color: rgba(255, 255, 255, 0.7); letter-spacing: 2px;
+}
+
+/* ============ 收银台 ============ */
+.pay-grid { display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 18px; }
+
+.pay-amount {
+  font-size: 40px; font-weight: 700; color: var(--accent);
+  font-variant-numeric: tabular-nums; line-height: 1;
+}
+.pay-amount small { font-size: 16px; margin-right: 4px; }
+
+.kv { display: grid; grid-template-columns: 96px 1fr; gap: 10px 14px; font-size: 13px; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; color: var(--ink); font-weight: 500; }
+
+.countdown { font-size: 13px; color: var(--muted); }
+.countdown strong { color: #b42318; font-variant-numeric: tabular-nums; }
+
+/* ============ 空态 ============ */
+.empty {
+  padding: 54px 20px; text-align: center; color: var(--muted);
+  border: 1px dashed var(--line); border-radius: var(--radius); background: #fbfcff;
+}
+.empty__title { font-size: 15px; color: var(--ink-2); margin-bottom: 6px; }
+
+/* ============ 响应式 ============ */
+@media (max-width: 900px) {
+  .search-bar { grid-template-columns: 1fr; }
+  .search-bar__swap { transform: rotate(90deg); }
+  .train-card { grid-template-columns: 1fr; }
+  .train-card__main { border-right: none; border-bottom: 1px dashed var(--line); padding: 0 0 12px; }
+  .login-wrap { grid-template-columns: 1fr; }
+  .login-aside { display: none; }
+  .pay-grid { grid-template-columns: 1fr; }
+  .nav { overflow: auto; }
+}

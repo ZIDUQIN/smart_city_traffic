@@ -10,6 +10,12 @@ import java.util.List;
  */
 public class VoiceInterpretResponse {
 
+    /** 会话 id：前端每轮带回来，多轮追问才不会各问各的 */
+    private String sessionId;
+
+    /** 这一轮在等用户补哪一项：from / to / departTime / seat / null */
+    private String askField;
+
     /** 人话版回显：从西安北到北京西，明天，两张，二等座 */
     private String correctedText;
 
@@ -45,14 +51,30 @@ public class VoiceInterpretResponse {
     /** 今天没票时是否该问用户"要不要看看明天的" */
     private Boolean canAskTomorrow;
 
-    /** 这轮站名是模型兜底定的（规则没拿准，模型在候选里挑了） */
+    /** 这一轮对话模型真的返回了结果（站名不经过模型，这里与站名无关） */
     private boolean modelUsed;
 
-    /** 调了模型但失败（超时/无 key/返回不合法），已退回规则结果 */
+    /** 调了模型但失败（超时/无 key/返回不合法），已退回规则默认值 */
     private boolean modelFallback;
 
     public String getCorrectedText() {
         return correctedText;
+    }
+
+    public String getSessionId() {
+        return sessionId;
+    }
+
+    public void setSessionId(String sessionId) {
+        this.sessionId = sessionId;
+    }
+
+    public String getAskField() {
+        return askField;
+    }
+
+    public void setAskField(String askField) {
+        this.askField = askField;
     }
 
     public void setCorrectedText(String correctedText) {
